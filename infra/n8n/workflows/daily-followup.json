@@ -1,0 +1,191 @@
+{
+  "name": "NexusCRM - Daily Follow-up Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "0 9 * * 1-5" }]
+        }
+      },
+      "id": "cron-trigger",
+      "name": "Daily 9AM (Mon-Fri)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:3001/api/leads",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "status", "value": "enriched,contacted" },
+            { "name": "days_since_contact", "value": "3" },
+            { "name": "limit", "value": "50" },
+            { "name": "sort", "value": "priority_score_desc" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "fetch-stale-leads",
+      "name": "Fetch Stale Leads",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "leads",
+        "options": {}
+      },
+      "id": "split-leads",
+      "name": "Split Into Individual Leads",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:3001/api/leads/{{ $json.id }}/personalize",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "context", "value": "followup" },
+            { "name": "attempt_number", "value": "={{ ($json.contact_attempts || 0) + 1 }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "generate-followup",
+      "name": "Generate Personalized Follow-up",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $('Split Into Individual Leads').item.json.phone }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "notEmpty" }
+            }
+          ]
+        }
+      },
+      "id": "has-whatsapp",
+      "name": "Has WhatsApp?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:3001/api/whatsapp/send",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"to\": \"{{ $('Split Into Individual Leads').item.json.phone }}\",\n  \"message\": \"{{ $json.whatsapp_version }}\",\n  \"leadId\": \"{{ $('Split Into Individual Leads').item.json.id }}\",\n  \"isFollowUp\": true\n}",
+        "options": {}
+      },
+      "id": "send-whatsapp-followup",
+      "name": "Send WhatsApp Follow-up",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:3001/api/email/send",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"to\": \"{{ $('Split Into Individual Leads').item.json.email }}\",\n  \"subject\": \"{{ $json.subject }}\",\n  \"html\": \"{{ $json.email_html }}\",\n  \"leadId\": \"{{ $('Split Into Individual Leads').item.json.id }}\",\n  \"cool_down\": true\n}",
+        "options": {}
+      },
+      "id": "send-email-followup",
+      "name": "Send Email Follow-up",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1340, 400]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:3001/api/leads/{{ $('Split Into Individual Leads').item.json.id }}",
+        "method": "PATCH",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"last_contacted_at\": \"{{ new Date().toISOString() }}\",\n  \"custom_fields\": {\n    \"contact_attempts\": {{ ($('Split Into Individual Leads').item.json.contact_attempts || 0) + 1 }}\n  }\n}",
+        "options": {}
+      },
+      "id": "update-lead-contacted",
+      "name": "Update Lead Last Contacted",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Aggregate follow-up results for daily report\nconst items = $input.all();\nconst report = {\n  date: new Date().toISOString().split('T')[0],\n  total_processed: items.length,\n  whatsapp_sent: items.filter(i => i.json.channel === 'whatsapp').length,\n  emails_sent: items.filter(i => i.json.channel === 'email').length,\n  errors: items.filter(i => i.json.error).length\n};\nreturn [{ json: report }];"
+      },
+      "id": "aggregate-results",
+      "name": "Build Daily Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1780, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \"📊 *NexusCRM Daily Follow-up Report*\",\n  \"blocks\": [\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Daily Follow-up Summary - {{ $json.date }}*\\n• Total procesados: {{ $json.total_processed }}\\n• WhatsApp enviados: {{ $json.whatsapp_sent }}\\n• Emails enviados: {{ $json.emails_sent }}\\n• Errores: {{ $json.errors }}\"\n      }\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "slack-report",
+      "name": "Send Slack Report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2000, 300]
+    }
+  ],
+  "connections": {
+    "Daily 9AM (Mon-Fri)": {
+      "main": [[{ "node": "Fetch Stale Leads", "type": "main", "index": 0 }]]
+    },
+    "Fetch Stale Leads": {
+      "main": [[{ "node": "Split Into Individual Leads", "type": "main", "index": 0 }]]
+    },
+    "Split Into Individual Leads": {
+      "main": [[{ "node": "Generate Personalized Follow-up", "type": "main", "index": 0 }]]
+    },
+    "Generate Personalized Follow-up": {
+      "main": [[{ "node": "Has WhatsApp?", "type": "main", "index": 0 }]]
+    },
+    "Has WhatsApp?": {
+      "main": [
+        [{ "node": "Send WhatsApp Follow-up", "type": "main", "index": 0 }],
+        [{ "node": "Send Email Follow-up", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send WhatsApp Follow-up": {
+      "main": [[{ "node": "Update Lead Last Contacted", "type": "main", "index": 0 }]]
+    },
+    "Send Email Follow-up": {
+      "main": [[{ "node": "Update Lead Last Contacted", "type": "main", "index": 0 }]]
+    },
+    "Update Lead Last Contacted": {
+      "main": [[{ "node": "Build Daily Report", "type": "main", "index": 0 }]]
+    },
+    "Build Daily Report": {
+      "main": [[{ "node": "Send Slack Report", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "tags": [{ "name": "nexuscrm" }, { "name": "automation" }, { "name": "follow-up" }]
+}

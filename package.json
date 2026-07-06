@@ -1,0 +1,52 @@
+{
+  "name": "nexuscrm",
+  "version": "0.1.0",
+  "description": "NexusCRM - CRM local-first con automatización IA para captura, enriquecimiento y conversión de leads",
+  "private": true,
+  "license": "UNLICENSED",
+  "author": {
+    "name": "NexusCRM Team"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "start:api": "node packages/api/server.js",
+    "start:frontend": "npm run start --workspace=packages/frontend",
+    "dev": "concurrently --kill-others-on-fail --prefix \"[{name}]\" --names \"api,frontend\" --prefix-colors \"blue,green\" \"npm run dev --workspace=packages/api\" \"npm run dev --workspace=packages/frontend\"",
+    "dev:api": "npm run dev --workspace=packages/api",
+    "dev:frontend": "npm run dev --workspace=packages/frontend",
+    "migrate": "node packages/database/migrate.js",
+    "migrate:rollback": "node packages/database/migrate.js --rollback",
+    "seed": "node packages/database/seed.js",
+    "n8n": "n8n start",
+    "test": "npm run test --workspaces --if-present",
+    "test:api": "npm run test --workspace=packages/api",
+    "lint": "npm run lint --workspaces --if-present",
+    "format": "prettier --write \"packages/**/*.{js,ts,json,md}\"",
+    "build": "npm run build --workspaces --if-present",
+    "clean": "npm run clean --workspaces --if-present && rm -rf node_modules",
+    "docker:up": "docker-compose up -d",
+    "docker:down": "docker-compose down",
+    "docker:logs": "docker-compose logs -f",
+    "docker:reset": "docker-compose down -v && docker-compose up -d",
+    "postinstall": "node -e \"console.log('\\x1b[32m✔ Dependencias instaladas. Ejecuta: npm run migrate\\x1b[0m')\"",
+    "setup": "npm install && npm run migrate && npm run seed"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2",
+    "prettier": "^3.3.3",
+    "dotenv-cli": "^7.4.2"
+  },
+  "prettier": {
+    "semi": false,
+    "singleQuote": true,
+    "tabWidth": 2,
+    "trailingComma": "es5",
+    "printWidth": 100
+  }
+}

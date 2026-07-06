@@ -1,0 +1,105 @@
+{
+  "name": "NexusCRM - Email Warm-up Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "*/30 8-18 * * 1-5" }]
+        }
+      },
+      "id": "warmup-trigger",
+      "name": "Every 30min Business Hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:3001/api/infrastructure/domains",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "type", "value": "smtp" },
+            { "name": "warm_up_active", "value": "true" },
+            { "name": "reputation_lt", "value": "90" }
+          ]
+        }
+      },
+      "id": "fetch-warmup-domains",
+      "name": "Fetch Domains Needing Warmup",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "domains",
+        "options": {}
+      },
+      "id": "split-domains",
+      "name": "Split Domains",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generate warm-up email content (realistic business emails)\nconst subjects = [\n  'Quick question about your process',\n  'Following up on our conversation',\n  'Checking in',\n  'Update from our team',\n  'A thought I wanted to share'\n];\nconst bodies = [\n  'Hope this finds you well. Just wanted to follow up...',\n  'I was thinking about our last conversation...',\n  'Checking in to see how things are going...',\n  'Wanted to share something that might be useful...',\n  'Reaching out with a quick update...'\n];\nconst randomIdx = Math.floor(Math.random() * subjects.length);\nreturn [{\n  json: {\n    ...($input.first().json),\n    warmup_subject: subjects[randomIdx],\n    warmup_body: bodies[randomIdx],\n    send_to: 'warmup@nexuscrm-warmup.internal'\n  }\n}];"
+      },
+      "id": "generate-warmup-content",
+      "name": "Generate Warmup Content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:3001/api/email/warmup",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "send-warmup-email",
+      "name": "Send Warmup Email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:3001/api/infrastructure/domains/{{ $('Split Domains').item.json.id }}/reputation",
+        "method": "PATCH",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"warmup_sent\": true, \"last_warmup_at\": \"{{ new Date().toISOString() }}\" }",
+        "options": {}
+      },
+      "id": "update-warmup-stats",
+      "name": "Update Warmup Stats",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1340, 300]
+    }
+  ],
+  "connections": {
+    "Every 30min Business Hours": {
+      "main": [[{ "node": "Fetch Domains Needing Warmup", "type": "main", "index": 0 }]]
+    },
+    "Fetch Domains Needing Warmup": {
+      "main": [[{ "node": "Split Domains", "type": "main", "index": 0 }]]
+    },
+    "Split Domains": {
+      "main": [[{ "node": "Generate Warmup Content", "type": "main", "index": 0 }]]
+    },
+    "Generate Warmup Content": {
+      "main": [[{ "node": "Send Warmup Email", "type": "main", "index": 0 }]]
+    },
+    "Send Warmup Email": {
+      "main": [[{ "node": "Update Warmup Stats", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "nexuscrm" }, { "name": "email-warmup" }]
+}

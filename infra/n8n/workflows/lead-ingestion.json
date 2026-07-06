@@ -1,0 +1,261 @@
+{
+  "name": "NexusCRM - Lead Ingestion Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "nexuscrm/ingest",
+        "options": {
+          "responseMode": "lastNode",
+          "responseData": "allEntries"
+        }
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "nexuscrm-lead-ingestion"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize lead data from any source\nconst body = $input.first().json.body || $input.first().json;\n\nconst normalized = {\n  email: body.email || body.Email || body.email_address || null,\n  phone: body.phone || body.Phone || body.phone_number || body.whatsapp || null,\n  first_name: body.first_name || body.FirstName || body.name?.split(' ')[0] || null,\n  last_name: body.last_name || body.LastName || body.name?.split(' ').slice(1).join(' ') || null,\n  company: body.company || body.Company || body.company_name || null,\n  website: body.website || body.Website || body.domain || null,\n  source: body.source || 'custom_webhook',\n  meta_form_id: body.form_id || null,\n  meta_ad_id: body.ad_id || null,\n  custom_fields: {\n    raw_payload: body,\n    ingested_at: new Date().toISOString()\n  }\n};\n\n// Validate at least email or phone present\nif (!normalized.email && !normalized.phone) {\n  throw new Error('Lead must have at least email or phone');\n}\n\nreturn [{ json: normalized }];"
+      },
+      "id": "normalize-data",
+      "name": "Normalize Lead Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:3001/api/leads",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Internal-Token",
+              "value": "={{ $env.NEXUS_INTERNAL_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "={{ JSON.stringify($json) }}",
+              "value": ""
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "create-lead",
+      "name": "Create Lead in CRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-not-duplicate",
+              "leftValue": "={{ $json.is_duplicate }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "check-duplicate",
+      "name": "Is Duplicate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:3001/api/leads/{{ $json.id }}/enrich",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Internal-Token",
+              "value": "={{ $env.NEXUS_INTERNAL_TOKEN }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "trigger-enrichment",
+      "name": "Trigger AI Enrichment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1120, 200]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:3001/api/leads/{{ $json.id }}/score",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Internal-Token",
+              "value": "={{ $env.NEXUS_INTERNAL_TOKEN }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "trigger-scoring",
+      "name": "Trigger AI Scoring",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "conditions": [
+            {
+              "leftValue": "={{ $json.score_grade }}",
+              "rightValue": "C",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            },
+            {
+              "leftValue": "={{ $json.score_grade }}",
+              "rightValue": "F",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "check-score-grade",
+      "name": "Score Grade A/B?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1560, 200]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:3001/api/leads/{{ $json.lead_id }}/personalize",
+        "options": {}
+      },
+      "id": "generate-personalization",
+      "name": "Generate Personalized Pitch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1780, 120]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:3001/api/whatsapp/send",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"to\": \"{{ $('Create Lead in CRM').item.json.phone }}\",\n  \"templateName\": \"initial_greeting\",\n  \"leadId\": \"{{ $('Create Lead in CRM').item.json.id }}\",\n  \"personalization\": {{ JSON.stringify($json) }}\n}",
+        "options": {}
+      },
+      "id": "send-whatsapp",
+      "name": "Send WhatsApp Greeting",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2000, 120]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, leadId: $('Create Lead in CRM').item.json.id, status: 'processed' }) }}"
+      },
+      "id": "respond-success",
+      "name": "Respond Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2200, 300]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [{ "node": "Normalize Lead Data", "type": "main", "index": 0 }]
+      ]
+    },
+    "Normalize Lead Data": {
+      "main": [
+        [{ "node": "Create Lead in CRM", "type": "main", "index": 0 }]
+      ]
+    },
+    "Create Lead in CRM": {
+      "main": [
+        [{ "node": "Is Duplicate?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Is Duplicate?": {
+      "main": [
+        [{ "node": "Trigger AI Enrichment", "type": "main", "index": 0 }],
+        [{ "node": "Respond Success", "type": "main", "index": 0 }]
+      ]
+    },
+    "Trigger AI Enrichment": {
+      "main": [
+        [{ "node": "Trigger AI Scoring", "type": "main", "index": 0 }]
+      ]
+    },
+    "Trigger AI Scoring": {
+      "main": [
+        [{ "node": "Score Grade A/B?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Score Grade A/B?": {
+      "main": [
+        [{ "node": "Generate Personalized Pitch", "type": "main", "index": 0 }],
+        [{ "node": "Respond Success", "type": "main", "index": 0 }]
+      ]
+    },
+    "Generate Personalized Pitch": {
+      "main": [
+        [{ "node": "Send WhatsApp Greeting", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send WhatsApp Greeting": {
+      "main": [
+        [{ "node": "Respond Success", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "nexuscrm-error-handler"
+  },
+  "tags": [{ "name": "nexuscrm" }, { "name": "lead-ingestion" }],
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "nexuscrm-local"
+  }
+}

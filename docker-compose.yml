@@ -1,0 +1,175 @@
+version: '3.9'
+
+networks:
+  nexuscrm-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  n8n_data:
+    driver: local
+
+services:
+  # ─────────────────────────────────────────────────────────────
+  # PostgreSQL 16 — Core Database
+  # ─────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: nexuscrm-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: nexuscrm
+      POSTGRES_USER: nexus
+      POSTGRES_PASSWORD: nexus_secure_2026
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=en_US.UTF-8"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./packages/database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nexus -d nexuscrm"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - nexuscrm-network
+
+  # ─────────────────────────────────────────────────────────────
+  # Redis 7 — Queue Backend (BullMQ)
+  # ─────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: nexuscrm-redis
+    restart: unless-stopped
+    command: redis-server --maxmemory 512mb --maxmemory-policy allkeys-lru --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - nexuscrm-network
+
+  # ─────────────────────────────────────────────────────────────
+  # n8n — Workflow Automation Engine
+  # ─────────────────────────────────────────────────────────────
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: nexuscrm-n8n
+    restart: unless-stopped
+    environment:
+      - N8N_BASIC_AUTH_ACTIVE=true
+      - N8N_BASIC_AUTH_USER=admin
+      - N8N_BASIC_AUTH_PASSWORD=nexus_secure_2026
+      - N8N_HOST=localhost
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - WEBHOOK_URL=http://localhost:5678/
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_PORT=5432
+      - DB_POSTGRESDB_DATABASE=nexuscrm
+      - DB_POSTGRESDB_USER=nexus
+      - DB_POSTGRESDB_PASSWORD=nexus_secure_2026
+      - DB_POSTGRESDB_SCHEMA=n8n
+      - EXECUTIONS_DATA_SAVE_ON_ERROR=all
+      - EXECUTIONS_DATA_SAVE_ON_SUCCESS=none
+      - EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=true
+      - N8N_METRICS=true
+      - QUEUE_BULL_REDIS_HOST=redis
+      - QUEUE_BULL_REDIS_PORT=6379
+      - NEXUS_INTERNAL_TOKEN=nexus-internal-n8n-secret-2026
+    ports:
+      - "5678:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./infra/n8n/workflows:/home/node/.n8n/workflows:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - nexuscrm-network
+
+  # ─────────────────────────────────────────────────────────────
+  # NexusCRM API — Backend Server
+  # ─────────────────────────────────────────────────────────────
+  api:
+    image: node:20-alpine
+    container_name: nexuscrm-api
+    restart: unless-stopped
+    working_dir: /app
+    command: sh -c "npm install && node server.js"
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL=postgresql://nexus:nexus_secure_2026@postgres:5432/nexuscrm
+      - REDIS_URL=redis://redis:6379
+      - API_PORT=3001
+      - MOCK_MODE=${MOCK_MODE:-true}
+      - JWT_SECRET=${JWT_SECRET:-change-this-in-production}
+      - WEBHOOK_SECRET=${WEBHOOK_SECRET:-change-this-too}
+      - META_APP_SECRET=${META_APP_SECRET:-}
+      - META_WEBHOOK_VERIFY_TOKEN=${META_WEBHOOK_VERIFY_TOKEN:-nexuscrm-verify-2026}
+      - WHATSAPP_PHONE_NUMBER_ID=${WHATSAPP_PHONE_NUMBER_ID:-}
+      - WHATSAPP_ACCESS_TOKEN=${WHATSAPP_ACCESS_TOKEN:-}
+      - WHATSAPP_WEBHOOK_VERIFY_TOKEN=${WHATSAPP_WEBHOOK_VERIFY_TOKEN:-nexuscrm-wa-verify}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - APOLLO_API_KEY=${APOLLO_API_KEY:-}
+      - HUNTER_API_KEY=${HUNTER_API_KEY:-}
+      - RESEND_API_KEY=${RESEND_API_KEY:-}
+      - MAILGUN_API_KEY=${MAILGUN_API_KEY:-}
+      - MAILGUN_DOMAIN=${MAILGUN_DOMAIN:-}
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY:-nexus-aes-key-32-chars-exactly!}
+      - NEXUS_INTERNAL_TOKEN=nexus-internal-n8n-secret-2026
+    ports:
+      - "3001:3001"
+    volumes:
+      - ./packages/api:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3001/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    networks:
+      - nexuscrm-network
+
+  # ─────────────────────────────────────────────────────────────
+  # NexusCRM Frontend — Next.js
+  # ─────────────────────────────────────────────────────────────
+  frontend:
+    image: node:20-alpine
+    container_name: nexuscrm-frontend
+    restart: unless-stopped
+    working_dir: /app
+    command: sh -c "npm install && npm run build && npm run start"
+    environment:
+      - NODE_ENV=production
+      - NEXT_PUBLIC_API_URL=http://localhost:3001
+      - NEXT_PUBLIC_WS_URL=ws://localhost:3001
+      - PORT=3000
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./packages/frontend:/app
+    depends_on:
+      - api
+    networks:
+      - nexuscrm-network
